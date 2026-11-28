@@ -6,6 +6,9 @@ spring:
   profiles:
     active: dev
 
+logging:
+  config: classpath:logback-observability.xml
+
 eureka:
   client:
     enabled: false
