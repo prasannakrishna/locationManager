@@ -6,9 +6,6 @@ import com.bhagwat.scm.locationManager.entity.CommunityClusterMapping;
 import com.bhagwat.scm.locationManager.repository.ClusterRepository;
 import com.bhagwat.scm.locationManager.repository.CommunityClusterMappingRepository;
 import lombok.RequiredArgsConstructor;
-import org.springframework.data.mongodb.core.MongoTemplate;
-import org.springframework.data.mongodb.core.query.Criteria;
-import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
@@ -19,39 +16,24 @@ public class CommunityClusterService {
 
     private final ClusterRepository clusterRepository;
     private final CommunityClusterMappingRepository mappingRepository;
-    private final MongoTemplate mongoTemplate;
+    private final CommunityClusterIndexer indexer;
+    private final ClusterLocator clusterLocator;
 
     /**
-     * Adds a customer to the community-cluster mapping based on their pincode.
-     * Finds the cluster for the pincode efficiently using clusterName index,
-     * then upserts the mapping.
+     * Adds a customer to a community's cluster mapping by hand (the customer is recorded as a member of the community, located at the given pin code, as of now), for
+     * tooling and tests. The mapping is derived from what is recorded, so the customer stays there only while the community's and customerService's events agree.
      */
     public CommunityClusterMapping addCustomerToCommunityCluster(CustomerCommunityRequest request) {
         String pincode = request.getPincode();
-        String clusterPrefix = pincode.substring(0, 3);
-
-        // Efficient lookup: clusterName index + pincode key existence check
-        Query query = new Query(
-                Criteria.where("clusterName").is(clusterPrefix)
-                        .and("pincodes." + pincode).exists(true)
-        );
-        Cluster cluster = mongoTemplate.findOne(query, Cluster.class);
-        if (cluster == null) {
+        if (clusterLocator.clusterOf(pincode).isEmpty()) {
             throw new RuntimeException("No cluster found for pincode: " + pincode);
         }
-
-        // Find or create the community-cluster mapping
-        CommunityClusterMapping mapping = mappingRepository
-                .findByCommunityIdAndClusterName(request.getCommunityId(), cluster.getClusterName())
-                .orElseGet(() -> {
-                    CommunityClusterMapping m = new CommunityClusterMapping();
-                    m.setCommunityId(request.getCommunityId());
-                    m.setClusterName(cluster.getClusterName());
-                    return m;
-                });
-
-        mapping.getCustomerIds().add(request.getCustomerId());
-        return mappingRepository.save(mapping);
+        long now = System.currentTimeMillis();
+        indexer.customerLocated(request.getCustomerId(), pincode, true, now);
+        indexer.memberJoined(request.getCommunityId(), request.getCustomerId(), "MEMBER", now);
+        return mappingRepository.findByCommunityId(request.getCommunityId()).stream()
+                .filter(m -> m.getCustomerIds().contains(request.getCustomerId())).findFirst()
+                .orElseThrow(() -> new RuntimeException("Customer " + request.getCustomerId() + " was not put in a cluster of community " + request.getCommunityId()));
     }
 
     /**
